@@ -94,6 +94,28 @@ def resolve_resource(
     return next(n for n, t in app_resources.items() if t == res["type"])
 
 
+def find_build(folder: Path, name: str) -> dict[str, str] | None:
+    """How a local component is built: what its own docker-compose.yaml says, else a Dockerfile
+    at the root of its folder. The service named like the component wins; otherwise the only
+    service that has a ``build`` section."""
+    for filename in ("docker-compose.yaml", "docker-compose.yml"):
+        compose = folder / filename
+        if not compose.exists():
+            continue
+        services = (yaml.safe_load(compose.read_text(encoding="utf-8")) or {}).get("services", {})
+        builds = {n: s["build"] for n, s in services.items() if s and s.get("build")}
+        build = builds.get(name) or (next(iter(builds.values())) if len(builds) == 1 else None)
+        if build is not None:
+            spec = {"context": build} if isinstance(build, str) else dict(build)
+            result = {"context": str((folder / spec.get("context", ".")).resolve())}
+            if "dockerfile" in spec:
+                result["dockerfile"] = spec["dockerfile"]
+            return result
+    if (folder / "Dockerfile").exists():
+        return {"context": str(folder.resolve())}
+    return None
+
+
 def _text(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -108,7 +130,7 @@ def build_compose(
     """The docker-compose document for ``application``.
 
     ``manifests`` maps component name -> component.yaml; ``sources`` maps the names of components
-    with a local ``source`` to their folder (built from its Dockerfile when there is one).
+    with a local ``source`` to their folder (built the way that folder says, see ``find_build``).
     The application must already have passed ``check_application``."""
     app_resources = {r["name"]: r["type"] for r in application.get("resources", [])}
     unsupported = sorted({t for t in app_resources.values() if t not in LOCAL_RESOURCES})
@@ -149,8 +171,9 @@ def build_compose(
 
         service: dict[str, Any] = {}
         folder = sources.get(name)
-        if folder is not None and (folder / "Dockerfile").exists():
-            service["build"] = str(folder)
+        build = find_build(folder, name) if folder is not None else None
+        if build is not None:
+            service["build"] = build
         elif "image" in runtime:
             service["image"] = runtime["image"]
         else:

@@ -17,7 +17,9 @@ IDENTITY_SIGNING_KEY=... docker compose -f deploy/docker-compose.yaml up
   read from the catalog: `POST /v1/resolutions` picks compatible versions, then `getManifest` fetches
   each one. If the catalog needs a token, put it in `$NECSORA_CATALOG_TOKEN`.
 - `--components`: folder with `<name>/component.yaml`, searched before the catalog (offline use, tests).
-- Components with a local `source:` are read from that folder (built from its `Dockerfile` if it has one).
+- Components with a local `source:` are read from that folder and built the way the folder says:
+  the `build:` section of its own `docker-compose.yaml` (the service named like the component, or the
+  only one with a `build:`), else a `Dockerfile` at its root. With neither, `runtime.image` is used.
 - The application is checked with `check_application` first; nothing is written if it is invalid.
 
 ## What v0 generates
