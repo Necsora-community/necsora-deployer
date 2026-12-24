@@ -10,13 +10,21 @@ from necsora_conventions import check_application
 from necsora_conventions.rules import load_catalog
 
 from .catalog import CatalogClient, CatalogError
-from .compose import UnsupportedError, build_compose, render_compose, render_env_example
+from .compose import (
+    AUTH_MODES,
+    TARGETS,
+    UnsupportedError,
+    build_compose,
+    build_gateway,
+    render_compose,
+    render_env_example,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="necsora-deploy",
-        description="Generate a local docker-compose.yaml from a Necsora application.yaml",
+        description="Generate a docker-compose.yaml from a Necsora application.yaml",
     )
     parser.add_argument("application", type=Path, help="path of application.yaml")
     parser.add_argument(
@@ -31,7 +39,24 @@ def main(argv: list[str] | None = None) -> int:
         help="folder with <name>/component.yaml, used before the catalog",
     )
     parser.add_argument("-o", "--out", type=Path, default=Path("deploy"), help="output folder")
+    parser.add_argument(
+        "--target",
+        choices=TARGETS,
+        default="local",
+        help="local development (default) or a single production server",
+    )
+    parser.add_argument(
+        "--auth",
+        choices=AUTH_MODES,
+        help="default: none for local, oidc for production (production allows only oidc)",
+    )
+    parser.add_argument(
+        "--frontend", type=Path, help="folder of a built frontend, served by the gateway"
+    )
     args = parser.parse_args(argv)
+    auth = args.auth or ("oidc" if args.target == "production" else "none")
+    if args.frontend and not (args.frontend / "index.html").is_file():
+        parser.error(f"no index.html in {args.frontend}: build the frontend first")
 
     base = args.application.resolve().parent
     application = yaml.safe_load(args.application.read_text(encoding="utf-8"))
@@ -67,7 +92,14 @@ def main(argv: list[str] | None = None) -> int:
             sources[entry["name"]] = folder
 
     try:
-        compose = build_compose(application, manifests, sources)
+        compose = build_compose(
+            application,
+            manifests,
+            sources,
+            target=args.target,
+            auth=auth,
+            frontend=args.frontend,
+        )
     except UnsupportedError as exc:
         print(f"cannot generate: {exc}", file=sys.stderr)
         return 1
@@ -75,8 +107,14 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "docker-compose.yaml").write_text(render_compose(compose), encoding="utf-8")
     (args.out / ".env.example").write_text(
-        render_env_example(application, manifests), encoding="utf-8"
+        render_env_example(application, manifests, target=args.target, auth=auth),
+        encoding="utf-8",
     )
+    caddyfile = build_gateway(
+        application, manifests, target=args.target, frontend=args.frontend is not None
+    )
+    if caddyfile:
+        (args.out / "Caddyfile").write_text(caddyfile, encoding="utf-8")
     print(f"written {args.out}/docker-compose.yaml and {args.out}/.env.example")
     return 0
 

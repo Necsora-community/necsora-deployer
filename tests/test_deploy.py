@@ -19,7 +19,7 @@ def compose(tmp_path):
 
 def test_one_service_per_component_and_resource(compose):
     doc, _ = compose
-    assert set(doc["services"]) == {"db", "bus", "mail", "identity", "notifications", "gym-manager"}
+    assert set(doc["services"]) == {"db", "bus", "mail", "identity", "notifications", "gym-manager", "gateway"}
 
 
 def test_resource_urls_and_config(compose):
@@ -37,11 +37,54 @@ def test_secret_comes_from_the_environment_not_the_file(compose):
     assert "IDENTITY_SIGNING_KEY=" in (out / ".env.example").read_text()
 
 
-def test_only_routed_components_are_published(compose):
-    services = compose[0]["services"]
-    assert services["identity"]["ports"] == ["8080:8080"]
-    assert services["gym-manager"]["ports"] == ["8081:8080"]
-    assert "ports" not in services["notifications"]
+def test_only_the_gateway_is_published(compose):
+    doc, out = compose
+    services = doc["services"]
+    assert services["gateway"]["ports"] == ["${GATEWAY_PORT:-8000}:80"]
+    assert all("ports" not in services[n] for n in ("identity", "gym-manager", "notifications"))
+    caddyfile = (out / "Caddyfile").read_text()
+    assert "handle_path /auth/*" in caddyfile
+    assert "reverse_proxy gym-manager:8080" in caddyfile
+    assert "notifications" not in caddyfile
+
+
+def build(tmp_path, *options):
+    args = [str(GYM / "application.yaml"), "--components", str(GYM / "components")]
+    return main([*args, "-o", str(tmp_path), *options])
+
+
+def test_oidc_reads_the_issuer_from_the_environment(tmp_path):
+    assert build(tmp_path, "--auth", "oidc") == 0
+    doc = yaml.safe_load((tmp_path / "docker-compose.yaml").read_text())
+    env = doc["services"]["identity"]["environment"]
+    assert env["AUTH_MODE"] == "oidc"
+    assert env["OIDC_ISSUER_URL"].startswith("${OIDC_ISSUER_URL:?")
+    assert "OIDC_AUDIENCE=" in (tmp_path / ".env.example").read_text()
+
+
+def test_production(tmp_path):
+    frontend = tmp_path / "dist"
+    frontend.mkdir()
+    (frontend / "index.html").write_text("<p>app</p>")
+    out = tmp_path / "out"
+    assert build(out, "--target", "production", "--frontend", str(frontend)) == 0
+    doc = yaml.safe_load((out / "docker-compose.yaml").read_text())
+    services = doc["services"]
+    assert "mail" not in services
+    assert services["notifications"]["environment"]["MAIL_URL"].startswith("${MAIL_URL:?")
+    assert "mail" not in services["notifications"]["depends_on"]
+    assert services["identity"]["environment"]["AUTH_MODE"] == "oidc"
+    assert "${POSTGRES_PASSWORD:?" in services["identity"]["environment"]["DB_URL"]
+    assert services["gateway"]["ports"] == ["80:80", "443:443"]
+    assert f"{frontend}:/srv/www:ro" in services["gateway"]["volumes"]
+    assert all(s["restart"] == "unless-stopped" for s in services.values())
+    caddyfile = (out / "Caddyfile").read_text()
+    assert "{$GATEWAY_HOST} {" in caddyfile and "file_server" in caddyfile
+
+
+def test_production_refuses_no_authentication(tmp_path, capsys):
+    assert build(tmp_path, "--target", "production", "--auth", "none") == 1
+    assert "--auth oidc" in capsys.readouterr().err
 
 
 def test_startup_order(compose):

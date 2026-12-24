@@ -3,7 +3,7 @@
 The *composer* described in `necsora-conventions` (docs/04-composition.md): it reads an
 `application.yaml`, validates it, and generates the deployment files.
 
-> Status: v0, local development only.
+> Status: v0.1: local development and a single production server.
 
 ## Usage
 
@@ -22,18 +22,38 @@ IDENTITY_SIGNING_KEY=... docker compose -f deploy/docker-compose.yaml up
   only one with a `build:`), else a `Dockerfile` at its root. With neither, `runtime.image` is used.
 - The application is checked with `check_application` first; nothing is written if it is invalid.
 
-## What v0 generates
+## What it generates
 
 | Output | Contents |
 |---|---|
-| `docker-compose.yaml` | One service per component, one local container per resource (`postgres`, `broker` → NATS, `smtp` → Mailpit, `redis`) |
-| `.env.example` | The secrets listed in `secretRef`, with their description |
+| `docker-compose.yaml` | One service per component, one container per resource (`postgres`, `broker` → NATS, `smtp` → Mailpit, `redis`) and the gateway |
+| `Caddyfile` | The gateway: each route of `gateway.routes` under its path, with the prefix removed |
+| `.env.example` | The variables the compose file reads from `.env` |
 
-Components with a route in `gateway.routes` get a host port (8080, 8081, ...). Authentication is off
-(`AUTH_MODE=none`).
+Only the gateway is published: `http://localhost:8000` locally (`GATEWAY_PORT` changes it).
+
+## Authentication
+
+`--auth oidc` sets `AUTH_MODE=oidc` on every component, which then checks the token of each call
+against `OIDC_ISSUER_URL` and `OIDC_AUDIENCE` (from `.env`). The default for local development is
+`none`. The `public` flag of a route is not used by the gateway: the components decide.
+
+## Production
+
+```bash
+necsora-deploy application.yaml --components manifests --target production \
+  --frontend frontend/dist -o deploy
+cp deploy/.env.example deploy/.env   # fill it in, from your secret manager
+docker compose -f deploy/docker-compose.yaml up -d --build
+```
+
+One server with Docker. Authentication is always OIDC, the gateway listens on 80 and 443 and gets
+a certificate for `gateway.host` (or `GATEWAY_HOST`), the database password comes from `.env`,
+mail goes to your own server (`<RESOURCE>_URL`), and services restart after a reboot. The files
+contain absolute paths: generate them on the server that runs them. Backups are not handled.
 
 ## Not yet
 
-- `gateway.yaml` (routes, JWT validation), `replicas`, `provider`
+- `replicas`, `provider`
 - Resource types `llm` and `object-storage` (reported as an error)
-- Production platforms
+- Orchestrators and hosted platforms
